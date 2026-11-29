@@ -58,3 +58,8 @@ puzzle_*_found.txt
 cli/target/
 cli-fast/target/
 cli-fast/puzzle_*_found.txt
+# bitkee-fast runtime data (address dumps, scan progress, signed claim txs)
+cli-fast/data/
+cli-fast/puzzle_*_gpu.progress*
+claim_*.tx.hex
+scan_found.txt

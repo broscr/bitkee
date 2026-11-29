@@ -1,4 +1,8 @@
+mod claim;
 mod ec;
+#[cfg(feature = "cuda")]
+mod gpu;
+mod normal;
 mod puzzles;
 
 use num_bigint::BigUint;
@@ -12,8 +16,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-// Размер батча = размер таблицы iG. Чем больше — тем эффективнее batch inversion,
-// но больше памяти на таблицу и хуже отзывчивость stop.
+// Batch boyutu = iG tablosunun boyutu. Büyüdükçe batch inversion daha verimli olur,
+// ama tablo daha çok bellek tutar ve durdurma tepkisi yavaşlar.
 const BATCH: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,9 +43,9 @@ impl Intensity {
     }
     fn label(self) -> &'static str {
         match self {
-            Intensity::Eco => "eco (50ms пауза, холодный CPU)",
-            Intensity::Normal => "normal (10ms пауза, умеренный)",
-            Intensity::Turbo => "turbo (без пауз, максимум 🔥)",
+            Intensity::Eco => "eco (50ms bekleme, serin CPU)",
+            Intensity::Normal => "normal (10ms bekleme, orta)",
+            Intensity::Turbo => "turbo (beklemesiz, maksimum 🔥)",
         }
     }
 }
@@ -59,7 +63,7 @@ struct Found {
     address: String,
 }
 
-// ── hashing / addresses ──
+// ── hash / adresler ──
 fn hash160(data: &[u8]) -> [u8; 20] {
     let sha = Sha256::digest(data);
     let rmd = Ripemd160::digest(&sha);
@@ -97,13 +101,13 @@ fn biguint_to_be32(n: &BigUint) -> [u8; 32] {
     out
 }
 
-// ── worker ──
+// ── işçi (worker) ──
 fn worker(
     target_h160: [u8; 20],
     range_start: BigUint,
     range_end: BigUint,
-    seg_start: BigUint, // откуда начинать этому потоку (sequential)
-    seg_end: BigUint,   // докуда (sequential); для random игнор
+    seg_start: BigUint, // bu iş parçacığının başlangıcı (sequential)
+    seg_end: BigUint,   // bitişi (sequential); random'da yok sayılır
     mode: Mode,
     throttle_ms: u64,
     table: Arc<Vec<ec::AffinePoint>>,
@@ -112,27 +116,27 @@ fn worker(
     let batch_big = BigUint::from(BATCH as u64);
     let mut rng = rand::thread_rng();
 
-    // текущая стартовая позиция k (точка p = k*G), точки батча = k+1..k+BATCH
+    // mevcut başlangıç k (nokta p = k*G), batch noktaları = k+1..k+BATCH
     let mut k = seg_start.clone();
 
-    // первая стартовая точка (одно EC-умножение через k256)
+    // ilk başlangıç noktası (k256 ile tek EC çarpımı)
     let mut p = match ec::point_from_scalar_be(&biguint_to_be32(&k)) {
         Some(pt) => pt,
         None => return,
     };
 
-    // для random: сколько батчей подряд идём от одного random-старта, прежде чем прыгнуть
-    let random_segment_batches: u64 = 4096; // ~8.4M ключей на сегмент
+    // random: rastgele bir başlangıçtan atlamadan önce art arda kaç batch gidileceği
+    let random_segment_batches: u64 = 4096; // segment başına ~8.4M anahtar
     let mut batches_in_segment: u64 = 0;
 
     while !state.found.load(Ordering::Relaxed) {
-        // вычислить P+1G..P+BATCH (ключи k+1..k+BATCH) через batch inversion
+        // P+1G..P+BATCH noktalarını (anahtarlar k+1..k+BATCH) batch inversion ile hesapla
         let pts = ec::add_point_batch(&p, &table);
 
         for (j, pt) in pts.iter().enumerate() {
             let cpk = ec::compressed_pubkey(pt);
             if hash160(&cpk) == target_h160 {
-                // ключ = k + j + 1
+                // anahtar = k + j + 1
                 let found_key = &k + BigUint::from((j as u64) + 1);
                 let kb = biguint_to_be32(&found_key);
                 let mut res = state.result.lock().unwrap();
@@ -149,7 +153,7 @@ fn worker(
         }
         state.checked.fetch_add(BATCH as u64, Ordering::Relaxed);
 
-        // сдвиг на следующий батч: P = последняя точка (k+BATCH), k += BATCH
+        // sonraki batch'e geç: P = son nokta (k+BATCH), k += BATCH
         p = pts[BATCH - 1].clone();
         k += &batch_big;
         batches_in_segment += 1;
@@ -157,11 +161,11 @@ fn worker(
         match mode {
             Mode::Sequential => {
                 if k >= seg_end {
-                    break; // этот поток прошёл свой кусок
+                    break; // bu iş parçacığı kendi parçasını bitirdi
                 }
             }
             Mode::Random => {
-                // диапазон огромный — периодически прыгаем на новый random-старт
+                // aralık çok büyük — düzenli olarak yeni rastgele başlangıca atla
                 if batches_in_segment >= random_segment_batches {
                     batches_in_segment = 0;
                     k = random_in_range(&mut rng, &range_start, &range_end);
@@ -173,7 +177,7 @@ fn worker(
             }
         }
 
-        // Дроссель нагрузки CPU (eco/normal/turbo): пауза между батчами.
+        // CPU yük kısıcı (eco/normal/turbo): batch'ler arası bekleme.
         if throttle_ms > 0 {
             thread::sleep(Duration::from_millis(throttle_ms));
         }
@@ -221,7 +225,7 @@ fn run(puzzle: &puzzles::Puzzle, threads: usize, mode: Mode, intensity: Intensit
     let target_h160 = match address_to_h160(puzzle.address) {
         Some(h) => h,
         None => {
-            eprintln!("❌ Не удалось декодировать адрес {}", puzzle.address);
+            eprintln!("❌ Adres çözümlenemedi: {}", puzzle.address);
             return;
         }
     };
@@ -229,17 +233,17 @@ fn run(puzzle: &puzzles::Puzzle, threads: usize, mode: Mode, intensity: Intensit
     let range_start = BigUint::from_str_radix(puzzle.range_start, 16).unwrap();
     let range_end = BigUint::from_str_radix(puzzle.range_end, 16).unwrap();
 
-    println!("\n🎯 {}  |  адрес: {}", puzzle.name, puzzle.address);
-    println!("   Диапазон: {} .. {}  ({} бит)", puzzle.range_start, puzzle.range_end, puzzle.bits);
-    println!("   Режим: {}", if mode == Mode::Sequential { "sequential (батч-инверсия по кускам)" } else { "random (батч-инверсия от случайных стартов)" });
-    println!("🚀 {} потоков | интенсивность: {} | batch-inversion (1 обращение на {} ключей)", threads, intensity.label(), BATCH);
-    println!("   Нажми Ctrl+C чтобы остановить\n");
+    println!("\n🎯 {}  |  adres: {}", puzzle.name, puzzle.address);
+    println!("   Aralık: {} .. {}  ({} bit)", puzzle.range_start, puzzle.range_end, puzzle.bits);
+    println!("   Mod: {}", if mode == Mode::Sequential { "sequential (parça parça batch inversion)" } else { "random (rastgele başlangıçlardan batch inversion)" });
+    println!("🚀 {} iş parçacığı | yoğunluk: {} | batch inversion ({} anahtarda 1 ters alma)", threads, intensity.label(), BATCH);
+    println!("   Durdurmak için Ctrl+C\n");
 
-    // Таблица iG — общая для всех потоков (read-only).
-    print!("   Предвычисляю таблицу {}·G...", BATCH);
+    // iG tablosu — tüm iş parçacıkları için ortak (salt okunur).
+    print!("   {}·G tablosu hesaplanıyor...", BATCH);
     std::io::stdout().flush().ok();
     let table = Arc::new(ec::precompute_ig_table(BATCH));
-    println!(" готово.");
+    println!(" hazır.");
 
     let state = Arc::new(Shared {
         found: AtomicBool::new(false),
@@ -279,7 +283,7 @@ fn run(puzzle: &puzzles::Puzzle, threads: usize, mode: Mode, intensity: Intensit
     let mut last = 0u64;
     while !state.found.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(1000));
-        // все потоки завершились (sequential дошёл до конца)?
+        // tüm iş parçacıkları bitti mi (sequential sona ulaştı mı)?
         if handles.iter().all(|h| h.is_finished()) {
             break;
         }
@@ -288,7 +292,7 @@ fn run(puzzle: &puzzles::Puzzle, threads: usize, mode: Mode, intensity: Intensit
         last = cur;
         let el = start_time.elapsed().as_secs_f64();
         print!(
-            "\r⏳ Проверено: {} | {:.1}s | Средняя: {} | Мгновенная: {}        ",
+            "\r⏳ Taranan: {} | {:.1}s | Ortalama: {} | Anlık: {}        ",
             fmt_count(cur), el,
             fmt_speed(if el > 0.0 { cur as f64 / el } else { 0.0 }),
             fmt_speed(since as f64),
@@ -303,27 +307,37 @@ fn run(puzzle: &puzzles::Puzzle, threads: usize, mode: Mode, intensity: Intensit
     let el = start_time.elapsed().as_secs_f64();
     let total = state.checked.load(Ordering::Relaxed);
     let res = state.result.lock().unwrap();
-    if let Some(ref r) = *res {
+    report(puzzle, res.as_ref(), total, el, mode);
+}
+
+fn report(puzzle: &puzzles::Puzzle, res: Option<&Found>, total: u64, el: f64, mode: Mode) {
+    if let Some(r) = res {
         println!("\n\n╔══════════════════════════════════════════════════════╗");
-        println!("║         🔑 ПРИВАТНЫЙ КЛЮЧ НАЙДЕН!                    ║");
+        println!("║         🔑 ÖZEL ANAHTAR BULUNDU!                     ║");
         println!("╠══════════════════════════════════════════════════════╣");
-        println!("║ Пазл:   {}", puzzle.name);
-        println!("║ Адрес:  {}", r.address);
+        println!("║ Puzzle: {}", puzzle.name);
+        println!("║ Adres:  {}", r.address);
         println!("║ HEX:    {}", r.key_hex);
         println!("║ WIF:    {}", r.wif);
         println!("╚══════════════════════════════════════════════════════╝");
-        println!("   Проверено: {} за {:.1}с ({})", fmt_count(total), el, fmt_speed(total as f64 / el));
+        println!("   Taranan: {} / {:.1}sn ({})", fmt_count(total), el, fmt_speed(total as f64 / el));
         let fname = format!("puzzle_{}_found.txt", puzzle.id);
         let content = format!(
-            "Bitcoin Puzzle FOUND\n\nPuzzle: {}\nAddress: {}\nPrivate key (HEX): {}\nPrivate key (WIF): {}\n\nChecked: {} in {:.1}s\n",
+            "Bitcoin Puzzle BULUNDU\n\nPuzzle: {}\nAdres: {}\nÖzel anahtar (HEX): {}\nÖzel anahtar (WIF): {}\n\nTaranan: {} / {:.1}sn\n",
             puzzle.name, r.address, r.key_hex, r.wif, fmt_count(total), el
         );
         std::fs::write(&fname, content).ok();
-        println!("   📄 Сохранено в {}", fname);
+        println!("   📄 Kaydedildi: {}", fname);
+        if puzzle.reward > 0.0 {
+            println!("\n   ⚠️  Ödülü çekmek için işlemi public mempool'a GÖNDERME (açık anahtar ifşa olur, işlem ezilir).");
+            println!("   Güvenli imzalı işlem için:");
+            println!("   bitkee-fast --claim --key-file {} --to <SENİN_ADRESİN> --fee <sat/vB>", fname);
+            println!("   (Bunu Claude'a değil, kendi terminalinde çalıştır; anahtarı sohbete yapıştırma.)");
+        }
     } else {
-        println!("\n\n⏹  Остановлено. Проверено: {} за {:.1}с ({})", fmt_count(total), el, fmt_speed(total as f64 / el));
+        println!("\n\n⏹  Durduruldu. Taranan: {} / {:.1}sn ({})", fmt_count(total), el, fmt_speed(total as f64 / el));
         if mode == Mode::Sequential && total > 0 {
-            println!("   (sequential прошёл весь диапазон — ключ не найден в нём)");
+            println!("   (sequential tüm aralığı taradıysa anahtar bu aralıkta yok)");
         }
     }
 }
@@ -336,6 +350,17 @@ fn main() {
     let mut threads = num_cpus::get();
     let mut mode = Mode::Sequential;
     let mut intensity = Intensity::Normal;
+    let mut use_gpu = false;
+    let mut normal_mode = false;
+    let mut page: Option<BigUint> = None;
+    let mut scan_list: Option<String> = None;
+    let mut claim_mode = false;
+    let mut claim_key: Option<String> = None;
+    let mut claim_key_file: Option<String> = None;
+    let mut claim_to: Option<String> = None;
+    let mut claim_fee: Option<f64> = None;
+    let mut claim_utxos: Option<String> = None;
+    let mut claim_min: Option<u64> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -352,13 +377,49 @@ fn main() {
                 Some("turbo") => Intensity::Turbo,
                 _ => Intensity::Normal,
             }; }
+            "--gpu" | "-g" => { use_gpu = true; }
+            "--normal" | "-n" => { normal_mode = true; }
+            "--page" => { i += 1; normal_mode = true; page = args.get(i).and_then(|s| BigUint::from_str_radix(s, 10).ok()); }
+            "--scan" => { i += 1; scan_list = args.get(i).cloned(); }
+            "--claim" => { claim_mode = true; }
+            "--key" => { i += 1; claim_key = args.get(i).cloned(); }
+            "--key-file" => { i += 1; claim_key_file = args.get(i).cloned(); }
+            "--to" => { i += 1; claim_to = args.get(i).cloned(); }
+            "--fee" => { i += 1; claim_fee = args.get(i).and_then(|s| s.parse().ok()); }
+            "--utxos" => { i += 1; claim_utxos = args.get(i).cloned(); }
+            "--min-utxo" => { i += 1; claim_min = args.get(i).and_then(|s| s.parse().ok()); }
             "--help" | "-h" => { print_usage(); return; }
             _ => {}
         }
         i += 1;
     }
 
-    let _ = Zero::is_zero(&BigUint::zero()); // силенс unused import в некоторых сборках
+    let _ = Zero::is_zero(&BigUint::zero()); // bazı derlemelerde kullanılmayan import uyarısını susturur
+
+    if claim_mode {
+        let key = match (claim_key, claim_key_file) {
+            (Some(k), _) => claim::KeySource::Arg(k),
+            (None, Some(f)) => claim::KeySource::File(f),
+            (None, None) => claim::KeySource::Prompt,
+        };
+        match (claim_to, claim_fee) {
+            (Some(to), Some(fee_rate)) => claim::run_claim(claim::ClaimArgs {
+                key, to, fee_rate, utxo_file: claim_utxos, min_utxo: claim_min,
+            }),
+            _ => eprintln!("❌ --claim için --to <adres> --fee <sat/vB> gerekli. bitkee-fast --help"),
+        }
+        return;
+    }
+
+    if let Some(list) = scan_list {
+        run_scan(&list, intensity);
+        return;
+    }
+
+    if normal_mode {
+        normal::run_normal(page, intensity);
+        return;
+    }
 
     let puzzle = match puzzle_id {
         Some(id) => puzzles::PUZZLES.iter().find(|p| p.id == id).cloned(),
@@ -373,43 +434,80 @@ fn main() {
     };
 
     match puzzle {
+        Some(p) if use_gpu => run_gpu(&p, mode, intensity),
         Some(p) => run(&p, threads.max(1), mode, intensity),
-        None => { eprintln!("❌ Пазл не найден. bitkee-fast --help"); }
+        None => { eprintln!("❌ Puzzle bulunamadı. bitkee-fast --help"); }
     }
 }
 
 fn interactive() -> Option<puzzles::Puzzle> {
+    let kinds = ["🌐 Normal (webdeki gibi: rastgele sayfalar + bakiye)", "🎯 Puzzle"];
+    let kind = dialoguer::Select::new().with_prompt("Çalışma modu").items(&kinds).default(0).interact().ok()?;
+    if kind == 0 {
+        let intensities = [Intensity::Eco, Intensity::Normal, Intensity::Turbo];
+        let labels = ["eco (5sn bekleme)", "normal (2sn bekleme)", "turbo (0.3sn bekleme, API limiti riski)"];
+        let s = dialoguer::Select::new().with_prompt("🌡  İstek hızı").items(&labels).default(1).interact().ok()?;
+        normal::run_normal(None, intensities[s]);
+        return None;
+    }
     let items: Vec<String> = puzzles::PUZZLES.iter().map(|p| {
         let tag = if p.reward > 0.0 { format!(" 💰 {:.2} BTC", p.reward) } else { String::new() };
-        format!("{}{}  ({} бит)", p.name, tag, p.bits)
+        format!("{}{}  ({} bit)", p.name, tag, p.bits)
     }).collect();
-    let sel = dialoguer::Select::new().with_prompt("🎯 Выбери пазл").items(&items).default(0).interact().ok()?;
+    let sel = dialoguer::Select::new().with_prompt("🎯 Puzzle seç").items(&items).default(0).interact().ok()?;
     let puzzle = puzzles::PUZZLES[sel].clone();
 
-    let modes = ["sequential (надёжно находит — по кускам)", "random (от случайных стартов)"];
-    let m = dialoguer::Select::new().with_prompt("🔍 Режим").items(&modes).default(0).interact().ok()?;
+    let modes = ["sequential (kesin bulur — parça parça)", "random (rastgele başlangıçlardan)"];
+    let m = dialoguer::Select::new().with_prompt("🔍 Mod").items(&modes).default(0).interact().ok()?;
     let mode = if m == 0 { Mode::Sequential } else { Mode::Random };
 
     let max_t = num_cpus::get();
-    let topts: Vec<String> = (1..=max_t).map(|n| if n == max_t { format!("{} (все ядра)", n) } else { n.to_string() }).collect();
-    let t = dialoguer::Select::new().with_prompt("⚡ Потоков").items(&topts).default(max_t - 1).interact().ok()?;
+    let topts: Vec<String> = (1..=max_t).map(|n| if n == max_t { format!("{} (tüm çekirdekler)", n) } else { n.to_string() }).collect();
+    let t = dialoguer::Select::new().with_prompt("⚡ İş parçacığı").items(&topts).default(max_t - 1).interact().ok()?;
 
     let intensities = [Intensity::Eco, Intensity::Normal, Intensity::Turbo];
     let int_items: Vec<String> = intensities.iter().map(|x| x.label().to_string()).collect();
-    let int_sel = dialoguer::Select::new().with_prompt("🌡  Интенсивность (нагрузка CPU)").items(&int_items).default(1).interact().ok()?;
+    let int_sel = dialoguer::Select::new().with_prompt("🌡  Yoğunluk (CPU yükü)").items(&int_items).default(1).interact().ok()?;
 
     run(&puzzle, t + 1, mode, intensities[int_sel]);
     None
 }
 
+#[cfg(feature = "cuda")]
+fn run_gpu(p: &puzzles::Puzzle, mode: Mode, intensity: Intensity) {
+    gpu::run_gpu(p, mode, intensity);
+}
+
+#[cfg(not(feature = "cuda"))]
+fn run_gpu(_: &puzzles::Puzzle, _: Mode, _: Intensity) {
+    eprintln!("❌ CUDA olmadan derlendi. Yeniden derle: cargo build --release --features cuda");
+}
+
+#[cfg(feature = "cuda")]
+fn run_scan(list: &str, intensity: Intensity) {
+    gpu::run_scan(list, intensity);
+}
+
+#[cfg(not(feature = "cuda"))]
+fn run_scan(_: &str, _: Intensity) {
+    eprintln!("❌ --scan sadece GPU (CUDA) ile çalışır. Yeniden derle: cargo build --release --features cuda");
+}
+
 fn print_usage() {
-    eprintln!("bitkee-fast — Bitcoin Puzzle Solver (batch-inversion, 5-10x)\n");
-    eprintln!("  bitkee-fast                        — интерактивный режим");
-    eprintln!("  bitkee-fast -p <id> [-t N] [-m random|sequential] [-i eco|normal|turbo]\n");
-    eprintln!("Интенсивность (нагрузка CPU): eco (холодный) | normal | turbo (максимум)\n");
-    eprintln!("Пазлы:");
+    eprintln!("bitkee-fast — Bitcoin Puzzle Çözücü (batch inversion, 5-10x)\n");
+    eprintln!("  bitkee-fast                        — etkileşimli mod (menü)");
+    eprintln!("  bitkee-fast --normal [-i eco|normal|turbo] — webdeki gibi normal mod (rastgele sayfalar + bakiye)");
+    eprintln!("  bitkee-fast --page <N>             — tek bir sayfayı kontrol et (128 anahtar)");
+    eprintln!("  bitkee-fast --scan <dosya> [-i ...] — GPU ile bakiyeli adres listesine karşı tara (çevrimdışı)");
+    eprintln!("  bitkee-fast -p <id> [-t N] [-m random|sequential] [-i eco|normal|turbo] [--gpu]\n");
+    eprintln!("  bitkee-fast --claim [--key-file <dosya>] --to <adres> --fee <sat/vB> [--utxos <json>] [--min-utxo <sat>]");
+    eprintln!("                                     — anahtar --key-file'dan okunur ya da gizli girişle sorulur (--key önerilmez: geçmişe düşer)");
+    eprintln!("                                     — bulunan anahtarla ödülü çeken işlemi çevrimdışı imzala (YAYINLAMAZ)\n");
+    eprintln!("--gpu: NVIDIA GPU ile tarama (--features cuda ile derle), -t yok sayılır\n");
+    eprintln!("Yoğunluk (CPU yükü): eco (serin) | normal | turbo (maksimum)\n");
+    eprintln!("Puzzle'lar:");
     for p in puzzles::PUZZLES.iter() {
         let tag = if p.reward > 0.0 { format!(" 💰 {:.2} BTC", p.reward) } else { String::new() };
-        eprintln!("  id={:<3} {}{} ({} бит)", p.id, p.name, tag, p.bits);
+        eprintln!("  id={:<3} {}{} ({} bit)", p.id, p.name, tag, p.bits);
     }
 }

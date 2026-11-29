@@ -3,30 +3,39 @@ name = "bitkee-fast"
 version = "0.1.0"
 edition = "2021"
 authors = ["BitKee"]
-description = "Fast CLI Bitcoin puzzle solver — batch-inversion incremental EC (5-10x)"
+description = "Hızlı CLI Bitcoin puzzle çözücü — batch inversion ile artımlı EC (5-10x)"
 
 [[bin]]
 name = "bitkee-fast"
 path = "src/main.rs"
 
+[features]
+# GPU arka ucu (NVIDIA CUDA): cargo build --release --features cuda, --gpu ile çalıştır
+cuda = []
+
 [dependencies]
-# secp256k1 — только для стартовой точки (один EC mult на запуск)
-k256 = { version = "0.13", features = ["arithmetic"] }
-# 256-битная модулярная арифметика поля для инкрементальных сложений
+# secp256k1 — başlangıç noktası (tek EC çarpımı) + --claim için ECDSA imzalama
+k256 = { version = "0.13", features = ["arithmetic", "ecdsa"] }
+# artımlı toplamalar için 256-bit modüler cisim aritmetiği
 crypto-bigint = "0.5"
-# Хеши для адресов
+# Adresler için hash'ler
 sha2 = "0.10"
 ripemd = "0.1"
 bs58 = "0.5"
-# Random стартовая точка / диапазоны
+# Rastgele başlangıç noktası / aralıklar
 num-bigint = "0.4"
 num-traits = "0.2"
 rand = "0.8"
-# Многопоточность / UI / Ctrl+C
+# Çoklu iş parçacığı / arayüz / Ctrl+C
 num_cpus = "1"
 ctrlc = "3"
 dialoguer = { version = "0.11", features = ["fuzzy-select"] }
 atty = "0.2"
+# Normal mod: blockchain.info ile adres bakiyesi
+ureq = { version = "2.12", features = ["json"] }
+serde_json = "1"
+# .gz adres listelerini doğrudan okumak için
+flate2 = "1"
 
 [profile.release]
 opt-level = 3

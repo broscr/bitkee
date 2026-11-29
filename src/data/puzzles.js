@@ -3,7 +3,7 @@
 //
 // These are real Bitcoin addresses with known private key ranges.
 // Someone deposited BTC as a challenge - find the key, claim the reward.
-// Updated: January 2026
+// Updated: 2026-11-29 (balances checked via mempool.space — 71-74 still unsolved, no outgoing spends)
 
 export const BITCOIN_PUZZLES = [
   // TEST PUZZLE — узкий диапазон (2^16 = 65536 ключей), БЕЗ реального баланса.
@@ -109,7 +109,7 @@ export const BITCOIN_PUZZLES = [
     address: "1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU",
     rangeStart: "400000000000000000",
     rangeEnd: "7fffffffffffffffff",
-    reward: 7.10, // ~7.1 BTC verified via blockchain.info
+    reward: 7.10, // 7.10196696 BTC on-chain (2026-11-29)
     bits: 71,
     rangeSize: "1180591620717411303424", // 2^70
     solved: false
@@ -120,7 +120,7 @@ export const BITCOIN_PUZZLES = [
     address: "1JTK7s9YVYywfm5XUH7RNhHJH1LshCaRFR",
     rangeStart: "800000000000000000",
     rangeEnd: "ffffffffffffffffff",
-    reward: 7.20, // ~7.2 BTC verified via blockchain.info
+    reward: 7.20, // 7.20014379 BTC on-chain (2026-11-29)
     bits: 72,
     rangeSize: "2361183241434822606848", // 2^71
     solved: false
@@ -131,7 +131,7 @@ export const BITCOIN_PUZZLES = [
     address: "12VVRNPi4SJqUTsp6FmqDqY5sGosDtysn4", // FIXED: was incorrect
     rangeStart: "1000000000000000000",
     rangeEnd: "1ffffffffffffffffff",
-    reward: 7.30, // ~7.3 BTC verified via blockchain.info
+    reward: 7.30, // 7.30013849 BTC on-chain (2026-11-29)
     bits: 73,
     rangeSize: "4722366482869645213696", // 2^72
     solved: false
@@ -142,7 +142,7 @@ export const BITCOIN_PUZZLES = [
     address: "1FWGcVDK3JGzCC3WtkYetULPszMaK2Jksv",
     rangeStart: "2000000000000000000",
     rangeEnd: "3ffffffffffffffffff",
-    reward: 7.40, // ~7.4 BTC verified via blockchain.info
+    reward: 7.40, // 7.40004977 BTC on-chain (2026-11-29)
     bits: 74,
     rangeSize: "9444732965739290427392", // 2^73
     solved: false
