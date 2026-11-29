@@ -43,7 +43,7 @@ function Community(props) {
                 </button>
                 <a
                     className="menu-item github-link"
-                    href="https://github.com/IlgizIlgiz/bitkee"
+                    href="https://github.com/broscr/bitkee"
                     target="_blank"
                     rel="noopener noreferrer"
                     aria-label="GitHub"

@@ -41,7 +41,7 @@ function BottomNav({ puzzleMode, onSwitchToPages, onSwitchToPuzzle, onOpenCommun
             </button>
             <a
                 className="bottom-nav-item"
-                href="https://github.com/IlgizIlgiz/bitkee"
+                href="https://github.com/broscr/bitkee"
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label="GitHub"
