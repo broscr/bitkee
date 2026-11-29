@@ -382,7 +382,8 @@ pub fn run_gpu(puzzle: &puzzles::Puzzle, mode: Mode, intensity: Intensity) {
         }
     }
 
-    report(puzzle, found.as_ref(), checked, start_time.elapsed().as_secs_f64(), mode);
+    let completed = mode == Mode::Sequential && found.is_none() && BigUint::from(advanced) >= stride;
+    report(puzzle, found.as_ref(), checked, start_time.elapsed().as_secs_f64(), completed);
 }
 
 /// İlerleme dosyası: yapılandırma etiketi + `offset=<hex>` + `advanced=<N>`.

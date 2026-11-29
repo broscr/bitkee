@@ -307,10 +307,13 @@ fn run(puzzle: &puzzles::Puzzle, threads: usize, mode: Mode, intensity: Intensit
     let el = start_time.elapsed().as_secs_f64();
     let total = state.checked.load(Ordering::Relaxed);
     let res = state.result.lock().unwrap();
-    report(puzzle, res.as_ref(), total, el, mode);
+    // Ctrl+C da `found` bayrağını kaldırır; bayrak inikse iş parçacıkları kendi parçalarını bitirmiştir
+    let completed = mode == Mode::Sequential && res.is_none() && !state.found.load(Ordering::Relaxed);
+    report(puzzle, res.as_ref(), total, el, completed);
 }
 
-fn report(puzzle: &puzzles::Puzzle, res: Option<&Found>, total: u64, el: f64, mode: Mode) {
+/// `completed`: sequential tarama aralığın tamamını bitirdi (Ctrl+C ile durdurulmadı).
+fn report(puzzle: &puzzles::Puzzle, res: Option<&Found>, total: u64, el: f64, completed: bool) {
     if let Some(r) = res {
         println!("\n\n╔══════════════════════════════════════════════════════╗");
         println!("║         🔑 ÖZEL ANAHTAR BULUNDU!                     ║");
@@ -335,9 +338,10 @@ fn report(puzzle: &puzzles::Puzzle, res: Option<&Found>, total: u64, el: f64, mo
             println!("   (Bunu Claude'a değil, kendi terminalinde çalıştır; anahtarı sohbete yapıştırma.)");
         }
     } else {
-        println!("\n\n⏹  Durduruldu. Taranan: {} / {:.1}sn ({})", fmt_count(total), el, fmt_speed(total as f64 / el));
-        if mode == Mode::Sequential && total > 0 {
-            println!("   (sequential tüm aralığı taradıysa anahtar bu aralıkta yok)");
+        if completed {
+            println!("\n\n✅ Aralığın tamamı tarandı — anahtar bu aralıkta yok. Taranan: {} / {:.1}sn ({})", fmt_count(total), el, fmt_speed(total as f64 / el));
+        } else {
+            println!("\n\n⏹  Durduruldu (aralık bitmedi). Taranan: {} / {:.1}sn ({})", fmt_count(total), el, fmt_speed(total as f64 / el));
         }
     }
 }
